@@ -1,0 +1,485 @@
+// =============================================================================
+// Goal Setting & Tracking Portal — Enterprise Prisma Schema
+// PostgreSQL · Supabase · Prisma 7
+// =============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+/// System role codes — seeded per organization; drives RBAC.
+enum RoleCode {
+  EMPLOYEE
+  MANAGER
+  ADMIN
+
+  @@map("role_code")
+}
+
+enum GoalStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  LOCKED
+
+  @@map("goal_status")
+}
+
+enum UomType {
+  NUMERIC_MIN
+  NUMERIC_MAX
+  PERCENTAGE
+  TIMELINE
+  ZERO_BASED
+
+  @@map("uom_type")
+}
+
+enum Quarter {
+  Q1
+  Q2
+  Q3
+  Q4
+
+  @@map("quarter")
+}
+
+enum CheckInStatus {
+  PENDING
+  IN_PROGRESS
+  SUBMITTED
+  REVIEWED
+
+  @@map("checkin_status")
+}
+
+enum ApprovalDecision {
+  APPROVED
+  REJECTED
+
+  @@map("approval_decision")
+}
+
+enum NotificationType {
+  APPROVAL
+  CHECKIN
+  ESCALATION
+  UNLOCK
+  REMINDER
+  SYSTEM
+
+  @@map("notification_type")
+}
+
+enum EscalationStatus {
+  OPEN
+  L1_OVERDUE
+  ESCALATED_TO_HR
+  RESOLVED
+  CANCELLED
+
+  @@map("escalation_status")
+}
+
+enum EscalationReason {
+  APPROVAL_OVERDUE
+  CHECKIN_OVERDUE
+  GOAL_OFF_TRACK
+
+  @@map("escalation_reason")
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  SUBMIT
+  APPROVE
+  REJECT
+  LOCK
+  UNLOCK
+  SYNC
+  ESCALATE
+  RESTORE
+
+  @@map("audit_action")
+}
+
+enum SharedMemberRole {
+  OWNER
+  CONTRIBUTOR
+
+  @@map("shared_member_role")
+}
+
+// -----------------------------------------------------------------------------
+// Organization & structure
+// -----------------------------------------------------------------------------
+
+model Organization {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @db.VarChar(200)
+  slug      String    @unique @db.VarChar(100)
+  settings  Json?     @db.JsonB
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  departments       Department[]
+  roles             Role[]
+  users             User[]
+  performanceCycles PerformanceCycle[]
+  goals             Goal[]
+  sharedGoals       SharedGoal[]
+  escalations       Escalation[]
+  auditLogs         AuditLog[]
+
+  @@index([deletedAt])
+  @@map("organizations")
+}
+
+model Role {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String?   @map("organization_id") @db.Uuid
+  code           RoleCode
+  name           String    @db.VarChar(50)
+  description    String?   @db.VarChar(255)
+  permissions    Json?     @db.JsonB
+  isSystem       Boolean   @default(false) @map("is_system")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  users        User[]
+
+  @@unique([organizationId, code])
+  @@index([organizationId])
+  @@index([code])
+  @@index([deletedAt])
+  @@map("roles")
+}
+
+model Department {
+  id                 String    @id @default(uuid()) @db.Uuid
+  organizationId     String    @map("organization_id") @db.Uuid
+  parentDepartmentId String?   @map("parent_department_id") @db.Uuid
+  name               String    @db.VarChar(100)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parentDepartment Department?  @relation("DepartmentHierarchy", fields: [parentDepartmentId], references: [id], onDelete: SetNull)
+  childDepartments Department[] @relation("DepartmentHierarchy")
+  users            User[]
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@index([parentDepartmentId])
+  @@index([deletedAt])
+  @@map("departments")
+}
+
+model PerformanceCycle {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  year           Int
+  name           String    @db.VarChar(100)
+  startDate      DateTime  @map("start_date") @db.Timestamptz(6)
+  endDate        DateTime  @map("end_date") @db.Timestamptz(6)
+  isActive       Boolean   @default(false) @map("is_active")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  goals        Goal[]
+
+  @@unique([organizationId, year, name])
+  @@index([organizationId, isActive])
+  @@index([deletedAt])
+  @@map("performance_cycles")
+}
+
+// -----------------------------------------------------------------------------
+// Users & hierarchy
+// -----------------------------------------------------------------------------
+
+model User {
+  id             String    @id @default(uuid()) @db.Uuid
+  authId         String    @unique @map("auth_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  roleId         String    @map("role_id") @db.Uuid
+  departmentId   String?   @map("department_id") @db.Uuid
+  managerId      String?   @map("manager_id") @db.Uuid
+  email          String    @unique @db.VarChar(255)
+  fullName       String    @map("full_name") @db.VarChar(200)
+  avatarUrl      String?   @map("avatar_url") @db.VarChar(500)
+  isActive       Boolean   @default(true) @map("is_active")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  role         Role         @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  department   Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  manager      User?        @relation("UserManager", fields: [managerId], references: [id], onDelete: SetNull)
+  reports      User[]       @relation("UserManager")
+
+  ownedGoals            Goal[]              @relation("GoalOwner")
+  approvedGoals         Goal[]              @relation("GoalApprover")
+  goalUpdates           GoalUpdate[]
+  submittedCheckIns     QuarterlyCheckIn[]  @relation("CheckInSubmitter")
+  reviewedCheckIns      QuarterlyCheckIn[]  @relation("CheckInReviewer")
+  approvals             Approval[]
+  sharedGoalsCreated    SharedGoal[]        @relation("SharedGoalCreator")
+  sharedGoalMemberships SharedGoalMember[]
+  notifications         Notification[]
+  escalationsAssigned   Escalation[]        @relation("EscalationAssignee")
+  escalationsRaised     Escalation[]        @relation("EscalationRaisedBy")
+  auditLogs             AuditLog[]
+
+  @@index([organizationId, roleId])
+  @@index([managerId])
+  @@index([departmentId])
+  @@index([organizationId, isActive])
+  @@index([deletedAt])
+  @@map("users")
+}
+
+// -----------------------------------------------------------------------------
+// Goals & collaboration
+// -----------------------------------------------------------------------------
+
+model Goal {
+  id             String     @id @default(uuid()) @db.Uuid
+  organizationId String     @map("organization_id") @db.Uuid
+  cycleId        String     @map("cycle_id") @db.Uuid
+  ownerId        String     @map("owner_id") @db.Uuid
+  sharedGoalId   String?    @map("shared_goal_id") @db.Uuid
+  isMaster       Boolean    @default(false) @map("is_master")
+  thrustArea     String     @map("thrust_area") @db.VarChar(120)
+  title          String     @db.VarChar(200)
+  description    String?    @db.Text
+  uomType        UomType    @map("uom_type")
+  target         Decimal    @db.Decimal(18, 4)
+  achievement    Decimal    @default(0) @db.Decimal(18, 4)
+  weightage      Decimal    @db.Decimal(5, 2)
+  status         GoalStatus @default(DRAFT)
+  isLocked       Boolean    @default(false) @map("is_locked")
+  approvedById   String?    @map("approved_by_id") @db.Uuid
+  approvedAt     DateTime?  @map("approved_at") @db.Timestamptz(6)
+  submittedAt    DateTime?  @map("submitted_at") @db.Timestamptz(6)
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt      DateTime?  @map("deleted_at") @db.Timestamptz(6)
+
+  organization Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  cycle        PerformanceCycle @relation(fields: [cycleId], references: [id], onDelete: Restrict)
+  owner        User             @relation("GoalOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  approvedBy   User?            @relation("GoalApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  sharedGoal   SharedGoal?      @relation("ParticipantGoals", fields: [sharedGoalId], references: [id], onDelete: SetNull)
+  masterOf     SharedGoal?      @relation("MasterGoal")
+
+  updates          GoalUpdate[]
+  quarterlyCheckIns QuarterlyCheckIn[]
+  approvals        Approval[]
+  memberOf         SharedGoalMember?
+  escalations      Escalation[]
+
+  @@index([ownerId, cycleId, status])
+  @@index([cycleId, status])
+  @@index([organizationId, status])
+  @@index([sharedGoalId])
+  @@index([approvedById])
+  @@index([deletedAt])
+  @@index([ownerId, cycleId, deletedAt])
+  @@map("goals")
+}
+
+model GoalUpdate {
+  id                  String   @id @default(uuid()) @db.Uuid
+  goalId              String   @map("goal_id") @db.Uuid
+  createdById         String   @map("created_by_id") @db.Uuid
+  previousAchievement Decimal? @map("previous_achievement") @db.Decimal(18, 4)
+  newAchievement      Decimal  @map("new_achievement") @db.Decimal(18, 4)
+  progressPercent     Decimal? @map("progress_percent") @db.Decimal(5, 2)
+  note                String?  @db.Text
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  goal      Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([goalId, createdAt(sort: Desc)])
+  @@index([createdById])
+  @@map("goal_updates")
+}
+
+model QuarterlyCheckIn {
+  id                String        @id @default(uuid()) @db.Uuid
+  goalId            String        @map("goal_id") @db.Uuid
+  quarter           Quarter
+  progressValue     Decimal?      @map("progress_value") @db.Decimal(18, 4)
+  narrative         String?       @db.Text
+  status            CheckInStatus @default(PENDING)
+  submittedById     String?       @map("submitted_by_id") @db.Uuid
+  submittedAt       DateTime?     @map("submitted_at") @db.Timestamptz(6)
+  reviewedById      String?       @map("reviewed_by_id") @db.Uuid
+  reviewedAt        DateTime?     @map("reviewed_at") @db.Timestamptz(6)
+  reviewerComments  String?       @map("reviewer_comments") @db.Text
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  goal        Goal  @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  submittedBy User? @relation("CheckInSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  reviewedBy  User? @relation("CheckInReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([goalId, quarter])
+  @@index([goalId, status])
+  @@index([submittedById])
+  @@index([reviewedById])
+  @@map("quarterly_checkins")
+}
+
+model Approval {
+  id         String           @id @default(uuid()) @db.Uuid
+  goalId     String           @map("goal_id") @db.Uuid
+  reviewerId String           @map("reviewer_id") @db.Uuid
+  decision   ApprovalDecision
+  comments   String?          @db.Text
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  goal     Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  reviewer User @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+
+  @@index([goalId, createdAt(sort: Desc)])
+  @@index([reviewerId, createdAt(sort: Desc)])
+  @@map("approvals")
+}
+
+model SharedGoal {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  masterGoalId    String    @unique @map("master_goal_id") @db.Uuid
+  title           String    @db.VarChar(200)
+  syncAchievement Boolean   @default(true) @map("sync_achievement")
+  createdById     String    @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  masterGoal   Goal               @relation("MasterGoal", fields: [masterGoalId], references: [id], onDelete: Restrict)
+  createdBy    User               @relation("SharedGoalCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  members      SharedGoalMember[]
+  participantGoals Goal[]         @relation("ParticipantGoals")
+
+  @@index([organizationId])
+  @@index([createdById])
+  @@index([deletedAt])
+  @@map("shared_goals")
+}
+
+model SharedGoalMember {
+  id                String           @id @default(uuid()) @db.Uuid
+  sharedGoalId      String           @map("shared_goal_id") @db.Uuid
+  userId            String           @map("user_id") @db.Uuid
+  participantGoalId String           @unique @map("participant_goal_id") @db.Uuid
+  memberRole        SharedMemberRole @default(CONTRIBUTOR) @map("member_role")
+  joinedAt          DateTime         @default(now()) @map("joined_at") @db.Timestamptz(6)
+
+  sharedGoal      SharedGoal @relation(fields: [sharedGoalId], references: [id], onDelete: Cascade)
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  participantGoal Goal       @relation(fields: [participantGoalId], references: [id], onDelete: Restrict)
+
+  @@unique([sharedGoalId, userId])
+  @@index([userId])
+  @@map("shared_goal_members")
+}
+
+// -----------------------------------------------------------------------------
+// Notifications, escalations, audit
+// -----------------------------------------------------------------------------
+
+model Notification {
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @map("user_id") @db.Uuid
+  type       NotificationType
+  title      String           @db.VarChar(200)
+  message    String           @db.Text
+  entityType String?          @map("entity_type") @db.VarChar(50)
+  entityId   String?          @map("entity_id") @db.Uuid
+  readAt     DateTime?        @map("read_at") @db.Timestamptz(6)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model Escalation {
+  id               String           @id @default(uuid()) @db.Uuid
+  organizationId   String           @map("organization_id") @db.Uuid
+  goalId           String?          @map("goal_id") @db.Uuid
+  assigneeId       String           @map("assignee_id") @db.Uuid
+  raisedById       String?          @map("raised_by_id") @db.Uuid
+  reason           EscalationReason
+  status           EscalationStatus @default(OPEN)
+  dueAt            DateTime         @map("due_at") @db.Timestamptz(6)
+  resolvedAt       DateTime?        @map("resolved_at") @db.Timestamptz(6)
+  resolutionNotes  String?          @map("resolution_notes") @db.Text
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  goal         Goal?        @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  assignee     User         @relation("EscalationAssignee", fields: [assigneeId], references: [id], onDelete: Restrict)
+  raisedBy     User?        @relation("EscalationRaisedBy", fields: [raisedById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, status, dueAt])
+  @@index([assigneeId, status])
+  @@index([goalId])
+  @@map("escalations")
+}
+
+/// Append-only audit trail — never soft-delete; application must not UPDATE/DELETE.
+model AuditLog {
+  id             String      @id @default(uuid()) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
+  entityType     String      @map("entity_type") @db.VarChar(50)
+  entityId       String      @map("entity_id") @db.Uuid
+  action         AuditAction
+  actorId        String?     @map("actor_id") @db.Uuid
+  actorRoleCode  RoleCode?   @map("actor_role_code")
+  beforeState    Json?       @map("before_state") @db.JsonB
+  afterState     Json?       @map("after_state") @db.JsonB
+  metadata       Json?       @db.JsonB
+  ipAddress      String?     @map("ip_address") @db.VarChar(45)
+  userAgent      String?     @map("user_agent") @db.VarChar(500)
+  correlationId  String?     @map("correlation_id") @db.Uuid
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId, createdAt(sort: Desc)])
+  @@index([organizationId, createdAt(sort: Desc)])
+  @@index([actorId, createdAt(sort: Desc)])
+  @@index([correlationId])
+  @@index([action])
+  @@map("audit_logs")
+}
